@@ -29,6 +29,8 @@
   --money: #15803d;
   --money-soft: rgba(21, 128, 61, 0.1);
   --money-border: rgba(21, 128, 61, 0.22);
+  --jpy: #b45309;
+  --jpy-soft: rgba(180, 83, 9, 0.12);
   --warm: #d93829;
   --ok: #34c759;
   --line: rgba(0, 0, 0, 0.08);
@@ -61,6 +63,8 @@
     --money: #4ade80;
     --money-soft: rgba(74, 222, 128, 0.14);
     --money-border: rgba(74, 222, 128, 0.26);
+    --jpy: #fbbf24;
+    --jpy-soft: rgba(251, 191, 36, 0.16);
     --warm: #ff6961;
     --ok: #30d158;
     --line: rgba(255, 255, 255, 0.1);
@@ -827,7 +831,7 @@ main {
   background: var(--bg-elevated);
   border: 1px solid var(--line);
   border-radius: 22px;
-  padding: 16px;
+  padding: 16px 12px;
   box-shadow: var(--shadow);
   text-align: center;
 }
@@ -853,14 +857,20 @@ main {
   color: var(--sub);
   line-height: 1.45;
 }
-.member-net {
+.member-net-wrap {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
-  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.member-net {
+  font-size: 12.5px;
   font-weight: 700;
 }
 .net-pos { color: var(--money); }
+.net-jpy-pos { color: var(--jpy); }
 .net-neg { color: var(--warm); }
 .net-zero { color: var(--tertiary); }
 
@@ -888,6 +898,13 @@ main {
   margin: 0 0 10px;
   position: relative;
 }
+.settle-subhead {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--sub);
+  margin: 10px 0 6px;
+  position: relative;
+}
 .settle-list {
   display: flex;
   flex-direction: column;
@@ -909,6 +926,9 @@ main {
   color: var(--money);
   font-weight: 700;
   font-size: 15px;
+}
+.settle-amt.jpy {
+  color: var(--jpy);
 }
 
 .filter-bar {
@@ -1000,6 +1020,23 @@ main {
   border-radius: 999px;
   font-weight: 700;
 }
+.settle-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 11.5px;
+}
+.settle-mode-badge.jpy {
+  background: var(--jpy-soft);
+  color: var(--jpy);
+}
+.settle-mode-badge.twd {
+  background: var(--money-soft);
+  color: var(--money);
+}
 .split-tags {
   display: inline-flex;
   align-items: center;
@@ -1015,6 +1052,37 @@ main {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
+}
+
+/* 彈窗分帳方式切換分段按鈕 */
+.seg-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+.seg-btn {
+  border: 1.5px solid var(--line);
+  background: var(--bg);
+  color: var(--sub);
+  border-radius: 14px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.2s ease;
+}
+.seg-btn.active-jpy {
+  background: var(--jpy-soft);
+  border-color: var(--jpy);
+  color: var(--jpy);
+}
+.seg-btn.active-twd {
+  background: var(--money-soft);
+  border-color: var(--money);
+  color: var(--money);
 }
 
 /* 彈窗成員選擇膠囊 */
@@ -1588,43 +1656,23 @@ function getDayWeather(day) {
   };
 }
 
-/* ================= 記帳與分帳計算核心 ================= */
+/* ================= 記帳與雙幣分帳計算核心 ================= */
 function toTWD(exp) {
   const amt = Number(exp.amount) || 0;
   return exp.currency === "TWD" ? amt : amt * S.rate;
 }
 
-function computeAccounting() {
-  const paid = {};
-  const share = {};
-  MEMBERS.forEach(m => { paid[m] = 0; share[m] = 0; });
+// 決定該筆帳目的分帳結算幣別（JPY 或 TWD）
+function getSettleCurrency(exp) {
+  if (exp.currency === "JPY" && exp.settleCurrency === "JPY") return "JPY";
+  return "TWD";
+}
 
-  let totalTWD = 0;
-  let totalJPY = 0;
-
-  S.expenses.forEach(exp => {
-    const twd = toTWD(exp);
-    totalTWD += twd;
-    if (exp.currency === "JPY") totalJPY += (Number(exp.amount) || 0);
-
-    if (paid[exp.payer] !== undefined) {
-      paid[exp.payer] += twd;
-    }
-    const splitList = Array.isArray(exp.splitWith) && exp.splitWith.length ? exp.splitWith : MEMBERS;
-    const each = twd / splitList.length;
-    splitList.forEach(m => {
-      if (share[m] !== undefined) share[m] += each;
-    });
-  });
-
-  // 計算淨額（正數＝應收回，負數＝應補付）與最少轉帳結算路徑
+function solveTransfers(netMap) {
   const debtors = [];
   const creditors = [];
-  const net = {};
-
   MEMBERS.forEach(m => {
-    const diff = Math.round(paid[m] - share[m]);
-    net[m] = diff;
+    const diff = Math.round(netMap[m] || 0);
     if (diff < -1) debtors.push({ name: m, amt: -diff });
     else if (diff > 1) creditors.push({ name: m, amt: diff });
   });
@@ -1644,8 +1692,66 @@ function computeAccounting() {
     if (debtors[i].amt < 1) i++;
     if (creditors[j].amt < 1) j++;
   }
+  return transfers;
+}
 
-  return { totalTWD, totalJPY, paid, share, net, transfers };
+function computeAccounting() {
+  const paidTWD = {}, shareTWD = {}, netTWD = {};
+  const paidJPY = {}, shareJPY = {}, netJPY = {};
+  MEMBERS.forEach(m => {
+    paidTWD[m] = 0; shareTWD[m] = 0; netTWD[m] = 0;
+    paidJPY[m] = 0; shareJPY[m] = 0; netJPY[m] = 0;
+  });
+
+  let totalTWD = 0;
+  let totalJPY = 0;
+
+  S.expenses.forEach(exp => {
+    const origAmt = Number(exp.amount) || 0;
+    const twd = toTWD(exp);
+    totalTWD += twd;
+    if (exp.currency === "JPY") totalJPY += origAmt;
+
+    const splitList = Array.isArray(exp.splitWith) && exp.splitWith.length ? exp.splitWith : MEMBERS;
+    const mode = getSettleCurrency(exp);
+
+    if (mode === "JPY") {
+      // 以日幣現金直接分帳
+      if (paidJPY[exp.payer] !== undefined) paidJPY[exp.payer] += origAmt;
+      const eachJPY = origAmt / splitList.length;
+      splitList.forEach(m => {
+        if (shareJPY[m] !== undefined) shareJPY[m] += eachJPY;
+      });
+    } else {
+      // 結算成台幣分帳
+      if (paidTWD[exp.payer] !== undefined) paidTWD[exp.payer] += twd;
+      const eachTWD = twd / splitList.length;
+      splitList.forEach(m => {
+        if (shareTWD[m] !== undefined) shareTWD[m] += eachTWD;
+      });
+    }
+  });
+
+  MEMBERS.forEach(m => {
+    netTWD[m] = Math.round(paidTWD[m] - shareTWD[m]);
+    netJPY[m] = Math.round(paidJPY[m] - shareJPY[m]);
+  });
+
+  const transfersTWD = solveTransfers(netTWD);
+  const transfersJPY = solveTransfers(netJPY);
+
+  return {
+    totalTWD,
+    totalJPY,
+    paidTWD,
+    shareTWD,
+    netTWD,
+    paidJPY,
+    shareJPY,
+    netJPY,
+    transfersTWD,
+    transfersJPY
+  };
 }
 
 const isGasConfigured = () => GAS_URL && GAS_URL.startsWith("https://script.google.com/");
@@ -1860,6 +1966,7 @@ function render() {
     const filtered = expFilter === "all"
       ? S.expenses
       : S.expenses.filter(x => x.dayId === expFilter);
+    const hasAnyTransfers = acc.transfersJPY.length > 0 || acc.transfersTWD.length > 0;
 
     m.innerHTML = `
       <div class="money-header-bar reveal">
@@ -1877,43 +1984,64 @@ function render() {
         <div class="bento-card reveal">
           <span class="bento-kicker">累計總花費（換算台幣）</span>
           <div class="bento-big" style="color:var(--money)">NT$ ${fmtNum(acc.totalTWD)}</div>
-          <div class="bento-sub">含日圓現金／刷卡共 ¥${fmtNum(acc.totalJPY)}</div>
+          <div class="bento-sub">含日圓支出共 ¥${fmtNum(acc.totalJPY)}</div>
         </div>
         <div class="bento-card reveal" style="display:flex;flex-direction:column;justify-content:center">
           <button class="btn primary" id="addExp" style="width:100%;padding:14px;font-size:16px;border-radius:18px">＋ 新增一筆支出</button>
-          <div class="bento-sub" style="text-align:center;margin-top:8px">支援記錄誰先付款與勾選分帳成員</div>
+          <div class="bento-sub" style="text-align:center;margin-top:8px">日幣支出可選「給日幣現金」或「結算成台幣」</div>
         </div>
       </div>
 
       <div class="member-grid">
         ${MEMBERS.map(name => {
-          const n = acc.net[name] || 0;
-          const netClass = n > 1 ? "net-pos" : n < -1 ? "net-neg" : "net-zero";
-          const netLabel = n > 1 ? `應收回 NT$ ${fmtNum(n)}` : n < -1 ? `應補付 NT$ ${fmtNum(-n)}` : "已結清";
+          const nJpy = acc.netJPY[name] || 0;
+          const nTwd = acc.netTWD[name] || 0;
+          const jpyLabel = nJpy > 1 ? `日幣應收 ¥${fmtNum(nJpy)}` : nJpy < -1 ? `日幣應付 ¥${fmtNum(-nJpy)}` : "";
+          const twdLabel = nTwd > 1 ? `台幣應收 NT$${fmtNum(nTwd)}` : nTwd < -1 ? `台幣應付 NT$${fmtNum(-nTwd)}` : "";
+
           return `
             <div class="member-card reveal">
               <div class="member-avatar" style="background:${MEMBER_COLORS[name] || "#0071e3"}">${esc(name)}</div>
               <div class="member-name">${esc(name)}</div>
-              <div class="member-stat">先墊 NT$ ${fmtNum(acc.paid[name])}</div>
-              <div class="member-stat">應攤 NT$ ${fmtNum(acc.share[name])}</div>
-              <div class="member-net ${netClass}">${netLabel}</div>
+              ${(acc.paidJPY[name] > 0 || acc.shareJPY[name] > 0) ? `<div class="member-stat">日幣墊 ¥${fmtNum(acc.paidJPY[name])}</div>` : ""}
+              ${(acc.paidTWD[name] > 0 || acc.shareTWD[name] > 0) ? `<div class="member-stat">台幣墊 NT$${fmtNum(acc.paidTWD[name])}</div>` : ""}
+              ${(!acc.paidJPY[name] && !acc.shareJPY[name] && !acc.paidTWD[name] && !acc.shareTWD[name]) ? `<div class="member-stat">尚無帳目</div>` : ""}
+              <div class="member-net-wrap">
+                ${jpyLabel ? `<div class="member-net ${nJpy > 1 ? "net-jpy-pos" : "net-neg"}">${jpyLabel}</div>` : ""}
+                ${twdLabel ? `<div class="member-net ${nTwd > 1 ? "net-pos" : "net-neg"}">${twdLabel}</div>` : ""}
+                ${(!jpyLabel && !twdLabel) ? `<div class="member-net net-zero">已結清</div>` : ""}
+              </div>
             </div>
           `;
         }).join("")}
       </div>
 
       <div class="settle-box reveal">
-        <h3 class="settle-title">🤝 最佳化分帳轉帳建議</h3>
-        ${acc.transfers.length ? `
-          <div class="settle-list">
-            ${acc.transfers.map(tr => `
-              <div class="settle-row">
-                <span><strong>${esc(tr.from)}</strong> 轉帳給 <strong>${esc(tr.to)}</strong></span>
-                <span class="settle-amt">NT$ ${fmtNum(tr.amount)}</span>
-              </div>
-            `).join("")}
-          </div>
-        ` : `<div style="font-size:14px;color:var(--sub);position:relative">目前所有成員帳目已平衡，無需互相轉帳。</div>`}
+        <h3 class="settle-title">🤝 最佳化分帳結算建議</h3>
+        ${hasAnyTransfers ? `
+          ${acc.transfersJPY.length ? `
+            <div class="settle-subhead">💴 日幣現金互給結算</div>
+            <div class="settle-list">
+              ${acc.transfersJPY.map(tr => `
+                <div class="settle-row">
+                  <span><strong>${esc(tr.from)}</strong> 給 <strong>${esc(tr.to)}</strong> 日幣現金</span>
+                  <span class="settle-amt jpy">¥ ${fmtNum(tr.amount)}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+          ${acc.transfersTWD.length ? `
+            <div class="settle-subhead">🇹🇼 台幣轉帳結算</div>
+            <div class="settle-list">
+              ${acc.transfersTWD.map(tr => `
+                <div class="settle-row">
+                  <span><strong>${esc(tr.from)}</strong> 轉帳給 <strong>${esc(tr.to)}</strong></span>
+                  <span class="settle-amt">NT$ ${fmtNum(tr.amount)}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        ` : `<div style="font-size:14px;color:var(--sub);position:relative">目前所有成員帳目已平衡，無需互相轉帳或給現金。</div>`}
       </div>
 
       <div class="filter-bar reveal">
@@ -1930,7 +2058,11 @@ function render() {
           const dayLabel = dayObj ? dayObj.date : (exp.dayLabel || "未指定日期");
           const twd = toTWD(exp);
           const splits = Array.isArray(exp.splitWith) && exp.splitWith.length ? exp.splitWith : MEMBERS;
-          const perPersonTWD = twd / splits.length;
+          const mode = getSettleCurrency(exp);
+          const perPersonStr = mode === "JPY"
+            ? `每人 ¥${fmtNum((Number(exp.amount) || 0) / splits.length)}`
+            : `每人 NT$${fmtNum(twd / splits.length)}`;
+
           return `
             <article class="exp-card reveal" data-eid="${exp.id}">
               <div class="exp-top">
@@ -1944,9 +2076,16 @@ function render() {
                 </div>
               </div>
               <div class="exp-bottom">
-                <span class="payer-badge">💳 ${esc(exp.payer)} 先付</span>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span class="payer-badge">💳 ${esc(exp.payer)} 先付</span>
+                  ${exp.currency === "JPY" ? (
+                    mode === "JPY"
+                      ? `<span class="settle-mode-badge jpy">💴 給日幣現金</span>`
+                      : `<span class="settle-mode-badge twd">🇹🇼 結算台幣</span>`
+                  ) : ""}
+                </div>
                 <div class="split-tags">
-                  <span>分帳 (${splits.length}人・每人 NT$${fmtNum(perPersonTWD)}):</span>
+                  <span>分帳 (${splits.length}人・${perPersonStr}):</span>
                   ${splits.map(mName => `<span class="split-tag">${esc(mName)}</span>`).join("")}
                 </div>
               </div>
@@ -2076,6 +2215,7 @@ function render() {
 function expenseForm(exp, cb) {
   const defaultDayId = exp.dayId || (S.days[0] ? S.days[0].id : "");
   const selectedSplits = new Set(Array.isArray(exp.splitWith) && exp.splitWith.length ? exp.splitWith : MEMBERS);
+  let settleMode = getSettleCurrency(exp);
 
   $("dlgbody").innerHTML = `
     <h2 style="margin:0;font-size:22px;letter-spacing:-0.02em">${exp.title ? "編輯帳目" : "新增一筆支出"}</h2>
@@ -2111,6 +2251,14 @@ function expenseForm(exp, cb) {
       </div>
     </div>
 
+    <div id="e_settle_wrap" style="${(exp.currency || "JPY") === "JPY" ? "" : "display:none"}">
+      <label>分帳結算方式 <span class="hint">日幣現金支出可選直接給日幣或結算台幣</span></label>
+      <div class="seg-group" id="e_settle_mode">
+        <button type="button" class="seg-btn ${settleMode === "JPY" ? "active-jpy" : ""}" data-sm="JPY">💴 給日幣現金 (JPY)</button>
+        <button type="button" class="seg-btn ${settleMode === "TWD" ? "active-twd" : ""}" data-sm="TWD">🇹🇼 結算成台幣 (TWD)</button>
+      </div>
+    </div>
+
     <label style="display:flex;align-items:center;justify-content:space-between">
       <span>參與分帳成員（可複選）</span>
       <button type="button" id="e_all" style="border:0;background:transparent;color:var(--accent);font:inherit;font-size:12px;font-weight:700;cursor:pointer">全選四人</button>
@@ -2121,7 +2269,7 @@ function expenseForm(exp, cb) {
       `).join("")}
     </div>
 
-    <label>備註 <span class="hint">選填（例：刷卡、現金、幫誰代購）</span></label>
+    <label>備註 <span class="hint">選填（例：現金、刷卡、幫誰代購）</span></label>
     <input id="e_note" value="${esc(exp.note || "")}" placeholder="選填備註">
 
     <div class="acts">
@@ -2130,6 +2278,27 @@ function expenseForm(exp, cb) {
     </div>
   `;
   $("dlg").showModal();
+
+  const updateSettleBtns = () => {
+    $("e_settle_mode").querySelectorAll(".seg-btn").forEach(btn => {
+      const m = btn.dataset.sm;
+      btn.className = "seg-btn" + (settleMode === m ? (m === "JPY" ? " active-jpy" : " active-twd") : "");
+    });
+  };
+
+  $("e_curr").onchange = () => {
+    const isJpy = $("e_curr").value === "JPY";
+    $("e_settle_wrap").style.display = isJpy ? "" : "none";
+    if (!isJpy) settleMode = "TWD";
+    updateSettleBtns();
+  };
+
+  $("e_settle_mode").onclick = (ev) => {
+    const btn = ev.target.closest(".seg-btn");
+    if (!btn) return;
+    settleMode = btn.dataset.sm;
+    updateSettleBtns();
+  };
 
   const updatePills = () => {
     $("e_splits").querySelectorAll(".m-pill").forEach(btn => {
@@ -2167,13 +2336,15 @@ function expenseForm(exp, cb) {
 
     const dayId = $("e_day").value;
     const dayObj = S.days.find(d => d.id === dayId);
+    const currency = $("e_curr").value;
 
     cb({
       dayId,
       dayLabel: dayObj ? dayObj.date : "",
       payer: $("e_payer").value,
       title,
-      currency: $("e_curr").value,
+      currency,
+      settleCurrency: currency === "JPY" ? settleMode : "TWD",
       amount,
       splitWith: MEMBERS.filter(m => selectedSplits.has(m)),
       note: $("e_note").value.trim()
@@ -2322,7 +2493,7 @@ document.addEventListener("click", e => {
 
   // 記帳分頁相關操作
   if (e.target.id === "addExp") {
-    return expenseForm({ currency: "JPY", payer: "猷", splitWith: [...MEMBERS] }, v => {
+    return expenseForm({ currency: "JPY", settleCurrency: "JPY", payer: "猷", splitWith: [...MEMBERS] }, v => {
       S.expenses.unshift({ id: uid(), createdAt: new Date().toISOString(), ...v });
     });
   }
@@ -2363,15 +2534,17 @@ document.addEventListener("click", e => {
     return;
   }
   if (e.target.id === "expCsv") {
-    const rows = [["日期", "項目", "幣別", "原幣金額", "折合台幣(TWD)", "先墊付款人", "分帳成員", "備註"]];
+    const rows = [["日期", "項目", "幣別", "原幣金額", "折合台幣(TWD)", "分帳結算方式", "先墊付款人", "分帳成員", "備註"]];
     S.expenses.forEach(x => {
       const dayObj = S.days.find(d => d.id === x.dayId);
+      const modeLabel = getSettleCurrency(x) === "JPY" ? "給日幣現金 (JPY)" : "結算台幣 (TWD)";
       rows.push([
         dayObj ? dayObj.date : (x.dayLabel || ""),
         x.title,
         x.currency,
         x.amount,
         Math.round(toTWD(x)),
+        modeLabel,
         x.payer,
         (x.splitWith || MEMBERS).join("、"),
         x.note || ""
